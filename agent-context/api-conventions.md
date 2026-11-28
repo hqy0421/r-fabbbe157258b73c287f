@@ -78,6 +78,7 @@ New config fields (all optional, defaults keep old behaviour):
 | `FallbackConfig` | `alternatives` | callables tried in order with the original arguments |
 | `FallbackConfig` | `cooldown`, `cooldown_threshold` | skip a failing target for `cooldown` seconds after N consecutive failures |
 | `ResilienceConfig` | `shared_state` | `SharedStateConfig`; also `@resilient(shared_state=...)` |
+| `BulkheadConfig` | `fair` | queue new calls and retries in two FIFO groups, grant slots in strict 1:1 alternation; requires `max_wait > 0` |
 
 ### Events and observability
 

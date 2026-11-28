@@ -194,6 +194,7 @@ class _SyncExecutor:
 
     __slots__ = (
         "_bulkhead",
+        "_bulkhead_fair",
         "_cache",
         "_circuit_breaker",
         "_circuit_error_types",
@@ -288,6 +289,7 @@ class _SyncExecutor:
         parts = shared if shared is not None else _build_parts(config, state_key)
         self._circuit_breaker: Optional[CircuitBreaker] = parts.circuit_breaker
         self._bulkhead: Optional[Bulkhead] = Bulkhead(config.bulkhead) if config.bulkhead else None
+        self._bulkhead_fair = bool(config.bulkhead is not None and config.bulkhead.fair)
         # The weighted limiter replaces the plain one only when the config needs it
         self._rate_limiter: Union[RateLimiter, _WeightedRateLimiter, None] = parts.plain_limiter
         self._weighted_limiter: Optional[_WeightedRateLimiter] = None
@@ -605,6 +607,7 @@ class _SyncExecutor:
         timeout_per_attempt = self._timeout_per_attempt
         retry_on_result = self._retry_on_result
         slow_call_duration = self._slow_call_duration
+        bulkhead_fair = self._bulkhead_fair
         track_duration = circuit_breaker is not None and slow_call_duration > 0
         last_exc: Optional[Exception] = None
         call_start: float = 0.0
@@ -656,6 +659,62 @@ class _SyncExecutor:
                 if retry_on_result is not None and retry_on_result(result):
                     if attempt < max_attempts:
                         retry_budget = self._retry_budget
+                        if bulkhead_fair:
+                            # Fair queueing: the slot is given back and re-queued before
+                            # the budget is spent, so a failed re-acquisition costs none
+                            delay = self._resolve_delay(attempt, result)
+                            if deadline and time.monotonic() + delay >= deadline:
+                                # No time left for another attempt: hand back the last result
+                                if has_listeners:
+                                    _emit(
+                                        listeners,
+                                        EventType.RETRY_EXHAUSTED,
+                                        func_name,
+                                        attempt=attempt,
+                                        detail="total timeout budget exhausted",
+                                    )
+                                return result
+                            if has_listeners:
+                                _emit(
+                                    listeners,
+                                    EventType.RETRY,
+                                    func_name,
+                                    attempt=attempt,
+                                    detail=f"result predicate triggered, retrying in {delay:.2f}s",
+                                )
+                            if bulkhead is not None and bulkhead_held[0]:
+                                bulkhead.release()
+                                bulkhead_held[0] = False
+                            if delay > 0:
+                                time.sleep(delay)
+                            if bulkhead is not None and not bulkhead_held[0]:
+                                slot_wait = (deadline - time.monotonic()) if deadline else None
+                                if not bulkhead.acquire("retry", slot_wait):
+                                    raise BulkheadFullError("Bulkhead full")
+                                bulkhead_held[0] = True
+                            if deadline and time.monotonic() >= deadline:
+                                # Slot in hand but the deadline passed: stop before
+                                # spending a retry token
+                                if has_listeners:
+                                    _emit(
+                                        listeners,
+                                        EventType.RETRY_EXHAUSTED,
+                                        func_name,
+                                        attempt=attempt,
+                                        detail="total timeout budget exhausted",
+                                    )
+                                return result
+                            if retry_budget is not None and not retry_budget.acquire():
+                                if has_listeners:
+                                    _emit(
+                                        listeners,
+                                        EventType.RETRY_EXHAUSTED,
+                                        func_name,
+                                        attempt=attempt,
+                                        detail="retry budget exhausted",
+                                    )
+                                return result
+                            continue
                         if retry_budget is not None and not retry_budget.acquire():
                             if has_listeners:
                                 _emit(
@@ -758,8 +817,58 @@ class _SyncExecutor:
 
                 # Retry if retryable and attempts remain
                 if retry_cfg is not None and attempt < max_attempts and isinstance(exc, retry_on):
-                    # Check retry budget before retrying
                     retry_budget = self._retry_budget
+                    if bulkhead_fair:
+                        # Fair queueing: sleep and re-queue before spending a retry
+                        # token, so a failed re-acquisition costs none
+                        delay = self._resolve_delay(attempt, exc)
+                        if deadline and time.monotonic() + delay >= deadline:
+                            # No time left for another attempt: stop instead of sleeping
+                            return self._on_total_timeout(func_name, listeners, exc)
+                        if has_listeners:
+                            _emit(
+                                listeners,
+                                EventType.RETRY,
+                                func_name,
+                                attempt=attempt,
+                                error=exc,
+                                detail=f"retrying in {delay:.2f}s",
+                            )
+                        # Always give the slot back here, even with no delay, so a
+                        # zero-delay retry cannot hold it while it re-queues
+                        if bulkhead is not None and bulkhead_held[0]:
+                            bulkhead.release()
+                            bulkhead_held[0] = False
+                        if delay > 0:
+                            time.sleep(delay)
+                        if bulkhead is not None and not bulkhead_held[0]:
+                            slot_wait = (deadline - time.monotonic()) if deadline else None
+                            if not bulkhead.acquire("retry", slot_wait):
+                                if deadline and time.monotonic() >= deadline:
+                                    return self._on_total_timeout(func_name, listeners, exc)
+                                raise BulkheadFullError("Bulkhead full") from exc
+                            bulkhead_held[0] = True
+                        if deadline and time.monotonic() >= deadline:
+                            # Slot in hand but the deadline passed: stop before
+                            # spending a retry token
+                            return self._on_total_timeout(func_name, listeners, exc)
+                        if retry_budget is not None and not retry_budget.acquire():
+                            if has_listeners:
+                                _emit(
+                                    listeners,
+                                    EventType.RETRY_EXHAUSTED,
+                                    func_name,
+                                    attempt=attempt,
+                                    error=exc,
+                                    detail="retry budget exhausted",
+                                )
+                            if fallback_cfg is not None and isinstance(exc, fallback_on):
+                                if has_listeners:
+                                    _emit(listeners, EventType.FALLBACK_USED, func_name, error=exc)
+                                return _apply_fallback(fallback_cfg, exc)
+                            raise
+                        continue
+                    # Check retry budget before retrying
                     if retry_budget is not None and not retry_budget.acquire():
                         if has_listeners:
                             _emit(
@@ -881,6 +990,7 @@ class _AsyncExecutor:
 
     __slots__ = (
         "_bulkhead",
+        "_bulkhead_fair",
         "_cache",
         "_circuit_breaker",
         "_circuit_error_types",
@@ -966,6 +1076,7 @@ class _AsyncExecutor:
         self._bulkhead: Optional[AsyncBulkhead] = (
             AsyncBulkhead(config.bulkhead) if config.bulkhead else None
         )
+        self._bulkhead_fair = bool(config.bulkhead is not None and config.bulkhead.fair)
         # The weighted limiter replaces the plain one only when the config needs it
         self._rate_limiter: Union[AsyncRateLimiter, _AsyncWeightedRateLimiter, None] = None
         self._weighted_limiter: Optional[_AsyncWeightedRateLimiter] = None
@@ -1296,6 +1407,7 @@ class _AsyncExecutor:
         timeout_per_attempt = self._timeout_per_attempt
         retry_on_result = self._retry_on_result
         slow_call_duration = self._slow_call_duration
+        bulkhead_fair = self._bulkhead_fair
         track_duration = circuit_breaker is not None and slow_call_duration > 0
         last_exc: Optional[Exception] = None
         call_start: float = 0.0
@@ -1359,6 +1471,62 @@ class _AsyncExecutor:
                 if retry_on_result is not None and retry_on_result(result):
                     if attempt < max_attempts:
                         retry_budget = self._retry_budget
+                        if bulkhead_fair:
+                            # Fair queueing: the slot is given back and re-queued before
+                            # the budget is spent, so a failed re-acquisition costs none
+                            delay = self._resolve_delay(attempt, result)
+                            if deadline and time.monotonic() + delay >= deadline:
+                                # No time left for another attempt: hand back the last result
+                                if has_listeners:
+                                    _emit(
+                                        listeners,
+                                        EventType.RETRY_EXHAUSTED,
+                                        func_name,
+                                        attempt=attempt,
+                                        detail="total timeout budget exhausted",
+                                    )
+                                return result
+                            if has_listeners:
+                                _emit(
+                                    listeners,
+                                    EventType.RETRY,
+                                    func_name,
+                                    attempt=attempt,
+                                    detail=f"result predicate triggered, retrying in {delay:.2f}s",
+                                )
+                            if bulkhead is not None and bulkhead_held[0]:
+                                bulkhead.release()
+                                bulkhead_held[0] = False
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            if bulkhead is not None and not bulkhead_held[0]:
+                                slot_wait = (deadline - time.monotonic()) if deadline else None
+                                if not await bulkhead.acquire("retry", slot_wait):
+                                    raise BulkheadFullError("Bulkhead full")
+                                bulkhead_held[0] = True
+                            if deadline and time.monotonic() >= deadline:
+                                # Slot in hand but the deadline passed: stop before
+                                # spending a retry token
+                                if has_listeners:
+                                    _emit(
+                                        listeners,
+                                        EventType.RETRY_EXHAUSTED,
+                                        func_name,
+                                        attempt=attempt,
+                                        detail="total timeout budget exhausted",
+                                    )
+                                return result
+                            if retry_budget is not None and not retry_budget.acquire():
+                                if has_listeners:
+                                    _emit(
+                                        listeners,
+                                        EventType.RETRY_EXHAUSTED,
+                                        func_name,
+                                        attempt=attempt,
+                                        detail="retry budget exhausted",
+                                    )
+                                return result
+                            continue
                         if retry_budget is not None and not retry_budget.acquire():
                             if has_listeners:
                                 _emit(
@@ -1460,8 +1628,58 @@ class _AsyncExecutor:
                     raise
 
                 if retry_cfg is not None and attempt < max_attempts and isinstance(exc, retry_on):
-                    # Check retry budget before retrying
                     retry_budget = self._retry_budget
+                    if bulkhead_fair:
+                        # Fair queueing: sleep and re-queue before spending a retry
+                        # token, so a failed re-acquisition costs none
+                        delay = self._resolve_delay(attempt, exc)
+                        if deadline and time.monotonic() + delay >= deadline:
+                            # No time left for another attempt: stop instead of sleeping
+                            return await self._on_total_timeout(func_name, listeners, exc)
+                        if has_listeners:
+                            _emit(
+                                listeners,
+                                EventType.RETRY,
+                                func_name,
+                                attempt=attempt,
+                                error=exc,
+                                detail=f"retrying in {delay:.2f}s",
+                            )
+                        # Always give the slot back here, even with no delay, so a
+                        # zero-delay retry cannot hold it while it re-queues
+                        if bulkhead is not None and bulkhead_held[0]:
+                            bulkhead.release()
+                            bulkhead_held[0] = False
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                        if bulkhead is not None and not bulkhead_held[0]:
+                            slot_wait = (deadline - time.monotonic()) if deadline else None
+                            if not await bulkhead.acquire("retry", slot_wait):
+                                if deadline and time.monotonic() >= deadline:
+                                    return await self._on_total_timeout(func_name, listeners, exc)
+                                raise BulkheadFullError("Bulkhead full") from exc
+                            bulkhead_held[0] = True
+                        if deadline and time.monotonic() >= deadline:
+                            # Slot in hand but the deadline passed: stop before
+                            # spending a retry token
+                            return await self._on_total_timeout(func_name, listeners, exc)
+                        if retry_budget is not None and not retry_budget.acquire():
+                            if has_listeners:
+                                _emit(
+                                    listeners,
+                                    EventType.RETRY_EXHAUSTED,
+                                    func_name,
+                                    attempt=attempt,
+                                    error=exc,
+                                    detail="retry budget exhausted",
+                                )
+                            if fallback_cfg is not None and isinstance(exc, fallback_on):
+                                if has_listeners:
+                                    _emit(listeners, EventType.FALLBACK_USED, func_name, error=exc)
+                                return await _apply_fallback_async(fallback_cfg, exc)
+                            raise
+                        continue
+                    # Check retry budget before retrying
                     if retry_budget is not None and not retry_budget.acquire():
                         if has_listeners:
                             _emit(

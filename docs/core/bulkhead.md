@@ -26,6 +26,7 @@ from pyresilience import BulkheadConfig
 config = BulkheadConfig(
     max_concurrent=10,  # Allow up to 10 concurrent executions
     max_wait=0.0,       # Fail immediately if no slot available (0 = no waiting)
+    fair=False,         # Historical first-come, first-served behaviour
 )
 ```
 
@@ -33,6 +34,7 @@ config = BulkheadConfig(
 |-----------|------|---------|-------------|
 | `max_concurrent` | `int` | `10` | Maximum number of concurrent executions |
 | `max_wait` | `float` | `0.0` | Maximum seconds to wait for a slot. `0` means fail immediately. |
+| `fair` | `bool` | `False` | Queue waiters in two groups (new calls, retries) and grant slots in strict 1:1 alternation. Requires `max_wait > 0`. |
 
 ## Usage
 
@@ -59,6 +61,44 @@ def call_api() -> dict:
 ```
 
 Callers wait up to 5 seconds for a slot. If no slot opens, `BulkheadFullError` is raised.
+
+### Fair Queueing Between New Calls and Retries
+
+A retrying call gives its slot back while it waits between attempts, then asks for a
+slot again. When many retries wake up at once they compete with the calls that have
+not run yet, and with plain first-come, first-served waiting a run of old retries can
+make a new call sit in the queue until `max_wait` expires.
+
+Set `fair=True` to queue waiters in two groups — new calls and retries — and grant a
+free slot in strict 1:1 alternation between them. Within each group the order is
+arrival order (FIFO). The first tie goes to a new call.
+
+```python
+@resilient(
+    retry=RetryConfig(max_attempts=3, delay=1.0),
+    bulkhead=BulkheadConfig(max_concurrent=5, max_wait=10.0, fair=True),
+)
+def call_api() -> dict:
+    return requests.get("https://api.example.com").json()
+```
+
+With this configuration a new call waits at most one grant to the other group,
+however many retries are queued behind it. Guarantees:
+
+- A retry waiting between attempts holds no slot. Its slot is released before it
+  sleeps and re-queued when it wakes up.
+- In fair mode the retry budget is spent only after the retry has re-acquired a slot,
+  so a retry that never gets a slot ("`BulkheadFullError`") costs no budget token.
+- If an overall deadline (`TimeoutConfig.total_seconds`) is configured, the wait for a
+  retry slot is capped by the time left: `min(max_wait, remaining)`.
+- A call that times out or is cancelled leaves its queue; it is never granted a slot
+  afterwards.
+- New calls arriving while either queue is non-empty join the queue instead of taking
+  a slot directly.
+
+`fair=True` requires `max_wait > 0` and raises `ValueError` otherwise. The default
+`fair=False` keeps the historical behaviour: waiters compete for the semaphore in no
+particular order and `kind` is ignored.
 
 ### With Fallback
 

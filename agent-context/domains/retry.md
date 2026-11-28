@@ -55,7 +55,7 @@ Not applicable.
 | File | Responsibility |
 |---|---|
 | `src/pyresilience/_types.py` | `RetryConfig`, `RetryBudgetConfig` and validation |
-| `src/pyresilience/_executor.py` | `_compute_delay`, `_resolve_delay`, `_execute_with_retry` (sync and async), `_on_total_timeout` (stops retrying when the overall deadline is spent: `TimeoutConfig.total_seconds` or `per_attempt=False`; see `executor-pipeline.md`) |
+| `src/pyresilience/_executor.py` | `_compute_delay`, `_resolve_delay`, `_execute_with_retry` (sync and async), `_on_total_timeout` (stops retrying when the overall deadline is spent: `TimeoutConfig.total_seconds` or `per_attempt=False`; see `executor-pipeline.md`). With `BulkheadConfig.fair=True` the retry branch re-acquires a slot before spending a budget token, so a bulkhead refusal costs none; see `executor-pipeline.md` |
 | `src/pyresilience/_retry_budget.py` | `RetryBudget` |
 | `src/pyresilience/_shared.py` | `_SyncedRetryBudget` (cross-process budget; `shared-state.md`) |
 | `src/pyresilience/contrib/http.py` | `retry_on_status`, `retry_after_delay` (`rate_limit_feedback` is covered in `rate-limiting.md`) |

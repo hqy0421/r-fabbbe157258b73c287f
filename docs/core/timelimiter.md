@@ -141,7 +141,7 @@ Total: 30s max
 
 When the time left cannot cover the next retry wait, the call stops retrying at once and raises `ResilienceTimeoutError`, chained from the last error. It does not sleep past the deadline. The same applies to `per_attempt=False`. A fallback is used instead when `fallback_on` matches the timeout or the error that was being retried; a handler set up for the retried error receives that error.
 
-Two details: an attempt that is cut short by the deadline emits one `TIMEOUT` event, whose detail names the time the attempt really had. And with a bulkhead, the wait for a slot after a retry sleep is bounded by `BulkheadConfig.max_wait`, not by the deadline; if the deadline has passed when the slot is granted, the call stops without another attempt.
+Two details: an attempt that is cut short by the deadline emits one `TIMEOUT` event, whose detail names the time the attempt really had. And with a bulkhead, the wait for a slot after a retry sleep is bounded by `BulkheadConfig.max_wait`; with `BulkheadConfig.fair=True` it is bounded by `min(max_wait, time left)`. If the deadline has passed when the slot is granted, the call stops without another attempt and, in fair mode, without spending a retry-budget token.
 
 With `retry_on_result`, the last result is returned when the budget runs out, as it is when attempts run out.
 

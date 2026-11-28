@@ -237,14 +237,24 @@ class BulkheadConfig:
     Args:
         max_concurrent: Maximum number of concurrent executions.
         max_wait: Maximum seconds to wait for a slot. 0 means fail immediately.
+        fair: If True, calls waiting for a slot are queued and granted in strict
+            1:1 alternation between new calls and retries, in arrival order within
+            each group. A retry that woke up from its backoff then cannot keep new
+            calls waiting until they time out. A call that is cancelled or times
+            out leaves its queue, and a retry in backoff holds no slot. Requires
+            ``max_wait > 0``. False (default) keeps the historical unqueued
+            behaviour.
     """
 
     max_concurrent: int = 10
     max_wait: float = 0.0
+    fair: bool = False
 
     def __post_init__(self) -> None:
         if self.max_concurrent < 1:
             raise ValueError("max_concurrent must be >= 1")
+        if self.fair and self.max_wait <= 0:
+            raise ValueError("fair requires max_wait > 0")
 
 
 @dataclass

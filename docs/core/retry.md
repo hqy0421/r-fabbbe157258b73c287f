@@ -225,6 +225,8 @@ def call_service_b():
 
 When the budget is exhausted, retry attempts are skipped and the last exception propagates immediately. The budget refills over time at the configured rate.
 
+The budget is spent when a retry starts. With a bulkhead that uses `fair=True`, the retry first re-queues for a concurrency slot, and only a retry that gets one spends a token. A retry that is refused (`BulkheadFullError`) or stopped by the overall deadline before it starts costs nothing. When fair queueing is off, the token is taken before the backoff sleep, as it always has been.
+
 This is especially useful in microservice architectures where many functions share the same downstream dependency — if the dependency is down, the budget prevents all functions from retrying simultaneously.
 
 ## Backoff Strategies

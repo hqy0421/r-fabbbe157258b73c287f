@@ -28,6 +28,9 @@
 | Sync pass | One background exchange of breaker and retry-budget state with the backend (`_Syncer.sync_now`), every `sync_interval` seconds. |
 | Parts | `_Parts` (`_parts.py`): the shareable stateful components built from one config. |
 | Retry budget | `RetryBudget`: token bucket that caps retries; one per executor, or one per registry name shared by sync and async executors. |
+| Fair queueing | `BulkheadConfig.fair=True`: waiters sit in two FIFO deques (new calls, retries); a free slot goes to the group that did not go last (strict 1:1), first tie to a new call. A retry in backoff holds no slot; a cancelled/timed-out waiter leaves its deque. |
+| Bulkhead waiter | `_Waiter` / `_AsyncWaiter` (`_bulkhead.py`): a queued fair-mode caller with a signalled flag (`granted` + `Event` / `Future`) so a grant and a timeout can race safely. |
+| Slot wait cap | Fair-mode `acquire(kind, timeout)`: waits `min(max_wait, timeout)`; the executor passes the remaining total deadline as `timeout` for retries. |
 | `ignore_on` | On `RetryConfig`: never retried (re-raised immediately). On `CircuitBreakerConfig`: never counted as a failure. Takes precedence over `retry_on` / `error_types`. |
 | `delay_func` | Optional `(attempt, trigger) -> Optional[float]` on `RetryConfig` to override backoff (e.g. `Retry-After`). |
 | `retry_on_result` | Predicate on `RetryConfig`; when true for a returned value, the call is retried without an exception. |

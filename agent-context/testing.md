@@ -52,5 +52,6 @@ pytest -v tests/test_retry_budget.py::TestRetryBudget::test_acquire_until_deplet
 - 863 tests collected for 0.5.0 (862 pass, 1 skipped on Windows: the real `os.fork` test); the suite ran on Python 3.9, 3.10, 3.14 and 3.15.
 - Files added in 0.5.0: `test_timeout_deadline.py`, `test_stream_timeout.py`, `test_rate_limiter_weighted.py`, `test_rate_limiter_feedback.py`, `test_rate_limiter_weighted_decorator.py`, `test_contrib_http_feedback.py`, `test_fallback_cooldown.py`, `test_fallback_cooldown_async.py`, `test_backend.py`, `test_registry_shared.py`, `test_shared_breaker.py`, `test_shared_limits.py`, `test_shared_sync.py`, `test_shared_outage.py`, `test_shared_fork.py`, `test_timeout_deadline_fallback.py`, `test_fallback_cooldown_cache.py`.
 - Shared-state tests use `InMemoryBackend`; none needs a running Redis.
+- `tests/test_bulkhead_fair.py` covers `BulkheadConfig.fair`: config validation, both bulkheads directly (1:1 alternation, FIFO per group, wait cap, timeout/cancel leaving the queue, per-loop state, `kind` ignored when unfair), and executor integration (forward progress for a new call during a retry backoff, budget spent only after a slot is re-acquired, deadline paths) for sync and async.
 
 <!-- /agent-updatable -->

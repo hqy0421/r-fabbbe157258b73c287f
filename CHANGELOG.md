@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Fair bulkhead queueing: `BulkheadConfig.fair=True` queues callers in two FIFO groups (new calls and retries) and grants a free slot in strict 1:1 alternation, so a run of retries waking up from their backoff cannot keep a new call waiting until it times out. A call that is cancelled or times out leaves its queue, and a retry that is still in its backoff holds no slot. Requires `max_wait > 0`; the default `fair=False` keeps the existing behaviour.
+
+### Changed
+- With `BulkheadConfig.fair=True` the retry budget is spent only after the retry has re-acquired a concurrency slot, so a retry refused by the bulkhead or stopped by the overall deadline costs no token. In fair mode the wait for a retry slot is also capped by `min(max_wait, time left)` of `TimeoutConfig.total_seconds`. Behaviour without `fair` is unchanged.
+
 ## [0.5.0] - 2026-11-14
 
 ### Added

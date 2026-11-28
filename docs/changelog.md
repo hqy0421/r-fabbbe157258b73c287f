@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### New Features
+- **Fair bulkhead queueing**: `BulkheadConfig.fair=True` queues new calls and retries in two FIFO groups and grants slots in strict 1:1 alternation; a retry in its backoff holds no slot, and cancelled or timed-out calls leave the queue. See [Bulkhead](core/bulkhead.md)
+
+### Changes
+- **Retry budget in fair mode** is spent only after the retry re-acquires a slot, so a retry refused by the bulkhead or stopped by the overall deadline costs no token
+
 ## v0.5.0 (2026-11-14)
 
 ### New Features

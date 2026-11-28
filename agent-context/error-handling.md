@@ -43,7 +43,7 @@ Where each exception is raised by the library.
 | `TimeoutConfig` | `seconds must be > 0`; `pool_size must be >= 1`; `total_seconds must be > 0`; `total_seconds requires per_attempt=True`; `stream_idle_seconds must be > 0` |
 | `CircuitBreakerConfig` | `failure_threshold must be >= 1`; `recovery_timeout must be >= 0`; `failure_rate_threshold must be between 0.0 and 1.0` |
 | `FallbackConfig` | `cooldown must be >= 0`; `cooldown_threshold must be >= 1`; no other raise: when there is no handler and no alternatives, `fallback_on` is forced to `()` |
-| `BulkheadConfig` | `max_concurrent must be >= 1` |
+| `BulkheadConfig` | `max_concurrent must be >= 1`; `fair requires max_wait > 0` |
 | `RateLimiterConfig` | `max_calls must be >= 1`; `period must be > 0`; `limit names must be unique` |
 | `RateLimit` | `max_units must be > 0`; `period must be > 0` |
 | `SharedStateConfig` | `sync_interval must be >= 0`; a missing key (no `key`, no registry name) raises `shared_state needs a key: set SharedStateConfig.key` when parts are built |

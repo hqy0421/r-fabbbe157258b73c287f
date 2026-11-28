@@ -79,7 +79,7 @@ Not applicable.
 | `src/pyresilience/_stream.py` | idle-timeout iterator wrappers; each sync stream is read by its own daemon thread (not the timeout pool) that runs in `contextvars.copy_context()` taken at the first `next()`, so the stream body sees the caller's context variables; `with` / `async with` are forwarded |
 | `src/pyresilience/_registry.py` | `ResilienceRegistry`: `register`, `set_default`, `get`, `get_or_default`, `decorator`, `get_executor`, `names`, `unregister`, `clear` |
 | `src/pyresilience/_health.py` | `health_check` |
-| `src/pyresilience/_bulkhead.py` | `Bulkhead` (lock+counter, or semaphore when `max_wait > 0`), `AsyncBulkhead` (semaphore re-created per event loop) |
+| `src/pyresilience/_bulkhead.py` | `Bulkhead` (lock+counter, or semaphore when `max_wait > 0`; with `fair` two FIFO deques + strict 1:1 grant), `AsyncBulkhead` (semaphore or fair state re-created per event loop) |
 | `src/pyresilience/_rate_limiter.py` | `RateLimiter`, `AsyncRateLimiter` (integer-nanosecond token bucket; polls with 10 ms sleeps when `max_wait > 0`); weighted variant in `rate-limiting.md` |
 | `src/pyresilience/_cache.py` | `ResultCache`, `AsyncResultCache` (LRU via `OrderedDict`, TTL, hits/misses stats, per-key locks) |
 | `src/pyresilience/_logging.py` | `resilience_context`, `call_id_var`, listeners |
@@ -99,6 +99,8 @@ Verified in `src/pyresilience/_executor.py`.
 | `_on_total_timeout(func_name, listeners, cause)` | Called by the retry loops when the deadline is spent: emits `TIMEOUT` ("exceeded total ... budget") unless the last attempt itself timed out and already reported it, then fallback if `fallback_on` matches the timeout error or its cause (`_fallback_match`; the handler receives the matched error, the `FALLBACK_USED` event still carries the timeout error), else `FAILURE` and raises `ResilienceTimeoutError` with `__cause__` set to the last error |
 | `_on_rate_limited(func_name, listeners, blocker)` | Rejection path of the weighted limiter (`rate-limiting.md`) |
 | deadline in `_execute_with_retry` | `deadline = monotonic() + _timeout_total`; each attempt gets `min(seconds, time left)`; a retry wait that cannot fit in the time left ends in `_on_total_timeout` |
+| `_bulkhead_fair` | `bool(config.bulkhead is not None and config.bulkhead.fair)`, read once in `__init__`; selects the fair retry branch in both retry loops |
+| fair retry branch (both loops, exception and `retry_on_result`) | Order differs from the default: compute delay, check deadline, emit `RETRY`, always release the slot (even with `delay == 0`), sleep if any, `acquire("retry", min(max_wait, time left))`, re-check deadline, then spend the retry-budget token, then `continue`. A refused re-acquisition raises `BulkheadFullError` (or ends in `_on_total_timeout`) and costs no token, because no token was taken yet. The default branch keeps budget-before-delay and `refund()`; do not merge the two |
 
 <!-- /agent-updatable -->
 

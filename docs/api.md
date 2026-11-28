@@ -95,6 +95,7 @@ Can also be used bare: `@resilient` applies default retry (3 attempts).
 |-----------|------|---------|-------------|
 | `max_concurrent` | `int` | `10` | Max concurrent executions |
 | `max_wait` | `float` | `0.0` | Max wait for slot (0=fail immediately) |
+| `fair` | `bool` | `False` | Strict 1:1 alternation between new calls and retries; requires `max_wait > 0` |
 
 ### `RateLimiterConfig`
 
